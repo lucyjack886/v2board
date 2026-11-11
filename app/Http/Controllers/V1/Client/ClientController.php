@@ -3,7 +3,11 @@
 namespace App\Http\Controllers\V1\Client;
 
 use App\Http\Controllers\Controller;
-use App\Protocols\General; 
+use App\Protocols\Clash;
+use App\Protocols\ClashMeta;
+use App\Protocols\ClashNyanpasu;
+use App\Protocols\ClashVerge;
+use App\Protocols\General;
 use App\Protocols\NextinEncrypted;
 use App\Protocols\Singbox\Singbox;
 use App\Protocols\Singbox\SingboxOld;
@@ -82,6 +86,10 @@ class ClientController extends Controller
                 ))
             );
 
+            if ($flag && $this->clientNeedsRemoteCertFallback($flag, $shouldReturnEncryptedClashMeta)) {
+                $this->allowInsecureRemoteCertificates($servers);
+            }
+
             if($flag) {
                 if ($shouldReturnEncryptedClashMeta || strpos($flag, 'sing') === false) {
                     $this->setSubscribeInfoToServers($servers, $user);
@@ -125,6 +133,51 @@ class ClientController extends Controller
         } finally {
             if (SubscribeLogService::isSuccessfulSubscribeResponse($response)) {
                 SubscribeLogService::record($request);
+            }
+        }
+    }
+
+    /**
+     * 远程证书不下发给订阅。Clash 系和 sing-box 没有证书钉扎，只能跳过校验。
+     * 加密订阅走 ClashMeta，同样处理。
+     */
+    private function clientNeedsRemoteCertFallback(string $flag, bool $encryptedClashMeta): bool
+    {
+        if ($encryptedClashMeta || strpos($flag, 'sing') !== false) {
+            return true;
+        }
+
+        foreach (array_reverse(glob(app_path('Protocols') . '/*.php')) as $file) {
+            $class = 'App\\Protocols\\' . basename($file, '.php');
+            $protocolFlag = get_class_vars($class)['flag'] ?? null;
+            if (!is_string($protocolFlag) || $protocolFlag === '' || strpos($flag, $protocolFlag) === false) {
+                continue;
+            }
+
+            return in_array($class, [
+                Clash::class,
+                ClashMeta::class,
+                ClashNyanpasu::class,
+                ClashVerge::class,
+                NextinEncrypted::class,
+            ], true);
+        }
+
+        return false;
+    }
+
+    private function allowInsecureRemoteCertificates(array &$servers): void
+    {
+        foreach ($servers as $key => $server) {
+            if (($server['type'] ?? null) !== 'v2node'
+                || (int) ($server['tls'] ?? 0) !== 1
+                || ($server['tls_settings']['cert_mode'] ?? null) !== 'remote') {
+                continue;
+            }
+            $servers[$key]['tls_settings']['allow_insecure'] = 1;
+            if (($server['protocol'] ?? null) === 'vmess') {
+                // Clash Meta 的 VMess 构造函数读的是旧字段名。
+                $servers[$key]['tls_settings']['allowInsecure'] = 1;
             }
         }
     }
